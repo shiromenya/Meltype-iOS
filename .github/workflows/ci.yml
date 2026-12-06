@@ -62,7 +62,8 @@ jobs:
           dotnet-version: '11.0.x'
 
       - name: Run shared Core tests
-        run: dotnet test --project vendor/Meltype/src/Meltype.Core.Tests/Meltype.Core.Tests.csproj -c Release
+        working-directory: vendor/Meltype
+        run: dotnet test --project src/Meltype.Core.Tests -c Release
 
   ios-verify:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
