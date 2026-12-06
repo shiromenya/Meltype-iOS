@@ -37,7 +37,7 @@ git submodule update --init --recursive
 git submodule update --remote vendor/Meltype
 ```
 
-## ビルドとテスト（macOS + Xcode 16+ + .NET 11 SDK）
+## ビルドとテスト（macOS + Xcode 16+ + .NET 10 SDK）
 
 ### 1. Swift 単体テスト ＋ 実 NativeAOT Core 結合テスト
 
