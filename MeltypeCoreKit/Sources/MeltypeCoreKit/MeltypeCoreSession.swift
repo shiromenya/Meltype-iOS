@@ -71,9 +71,9 @@ private final class ProcessRuntimeState: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: dataDirectoryURL, withIntermediateDirectories: true)
         if configuredDataDirectory == nil {
             setenv("MELTYPE_DATA_DIR", dataDirectoryURL.path, 1)
-            // Keyboard Extension のメモリ上限 (50〜70MB) に収めるため、Workstation GC と 24MB のヒープ上限を既定にする
+            // Keyboard Extension のメモリ上限 (60〜70MB) に収めるため、Workstation GC と 40MB のヒープ上限を既定にする
             setenv("DOTNET_GCServer", "0", 0)
-            setenv("DOTNET_GCHeapHardLimit", "0x1800000", 0)
+            setenv("DOTNET_GCHeapHardLimit", "0x2800000", 0)
             configuredDataDirectory = dataDirectoryURL.path
         }
 

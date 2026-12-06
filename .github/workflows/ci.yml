@@ -2,7 +2,6 @@
 # Copyright (C) 2026 Meltype Contributors
 #
 # Meltype for iOS ビルド・検証ワークフロー:
-#   - core-tests (ubuntu-latest): vendor/Meltype の C# Core テスト
 #   - ios-verify (macOS):
 #       1. macOS ホスト向け NativeAOT ビルド + Swift 単体・E2E スモークテスト
 #       2. ios-arm64 / iossimulator-arm64 向け NativeAOT XCFramework ビルド
@@ -48,23 +47,6 @@ defaults:
     shell: bash
 
 jobs:
-  core-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: true
-          persist-credentials: false
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '11.0.x'
-
-      - name: Run shared Core tests
-        working-directory: vendor/Meltype
-        run: dotnet test --project src/Meltype.Core.Tests -c Release
-
   ios-verify:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90

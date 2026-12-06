@@ -51,19 +51,34 @@ struct MeltypeCoreSmokeRunner {
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("meltype-ios-smoke-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try "{\"FileLog\":true}".write(
+            to: tempDir.appendingPathComponent("config.json"),
+            atomically: true,
+            encoding: .utf8
+        )
         defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func dumpLog() {
+            let logURL = tempDir.appendingPathComponent("meltype.log")
+            if let logText = try? String(contentsOf: logURL, encoding: .utf8), !logText.isEmpty {
+                fputs("--- meltype.log ---\n\(logText)\n-------------------\n", stderr)
+            }
+        }
 
         guard MeltypeCoreSession.initializeProcessIfNeeded(
             dataDirectoryURL: tempDir,
             explicitLibraryPath: libPath
         ) else {
             fputs("Failed to initialize MeltypeCoreSession: \(MeltypeCoreSession.lastLoadError)\n", stderr)
+            dumpLog()
             Foundation.exit(1)
         }
 
         let session = MeltypeCoreSession()
         guard session.isAvailable else {
             fputs("MeltypeCoreSession handle is unavailable\n", stderr)
+            dumpLog()
             Foundation.exit(1)
         }
 
@@ -74,7 +89,8 @@ struct MeltypeCoreSmokeRunner {
             let facts = adapter.fieldFacts(from: proxy)
             let event = ImeEventFactory.characterKey(scalar, shift: false, field: facts)
             guard let reply = session.handle(eventJSON: event) else {
-                fputs("handle() returned nil\n", stderr)
+                fputs("handle() returned nil for event: \(event)\n", stderr)
+                dumpLog()
                 Foundation.exit(1)
             }
             try adapter.apply(json: reply, to: proxy)
