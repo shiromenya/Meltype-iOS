@@ -1,0 +1,3 @@
+[submodule "vendor/Meltype"]
+	path = vendor/Meltype
+	url = https://github.com/yksr-melt/Meltype.git

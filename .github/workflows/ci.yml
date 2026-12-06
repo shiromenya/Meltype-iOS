@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Meltype Contributors
+#
+# Meltype for iOS ビルド・検証ワークフロー:
+#   - core-tests (ubuntu-latest): vendor/Meltype の C# Core テスト
+#   - ios-verify (macOS):
+#       1. macOS ホスト向け NativeAOT ビルド + Swift 単体・E2E スモークテスト
+#       2. ios-arm64 / iossimulator-arm64 向け NativeAOT XCFramework ビルド
+#       3. iOS Simulator ビルド (.app ZIP Artifact)
+#       4. (任意: include_mozc=true) Mozc 辞書 + libMeltypeMozc.a (arm64) ビルド
+#       5. 実機向け未署名 .ipa (iphoneos arm64) ビルド＆Artifact アップロード
+name: iOS build & test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      include_mozc:
+        description: 'Bundle local Mozc (mozc.data + libMeltypeMozc.a) into the device IPA (~30-40 min on first run)'
+        required: false
+        default: false
+        type: boolean
+      runner:
+        description: 'macOS runner label for iOS build'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-latest
+          - macos-15
+          - macos-14
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Run shared Core tests
+        run: dotnet test --project vendor/Meltype/src/Meltype.Core.Tests/Meltype.Core.Tests.csproj -c Release
+
+  ios-verify:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Check toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          dotnet --version
+
+      - name: Build host MeltypeNative dylib & run Swift unit + E2E smoke tests
+        run: |
+          bash tools/build-meltype-native.sh --host
+          HOST_LIB="$(find build -maxdepth 2 -type f -name 'MeltypeNative.dylib' -print -quit)"
+          test -f "$HOST_LIB"
+          swift test --package-path MeltypeCoreKit
+          MELTYPE_NATIVE_LIB="$PWD/$HOST_LIB" swift run --package-path MeltypeCoreKit MeltypeCoreSmokeRunner
+
+      - name: Build iOS NativeAOT XCFramework (ios-arm64 & iossimulator-arm64)
+        run: bash tools/build-meltype-native.sh --ios
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Build iOS Simulator app + keyboard extension
+        run: |
+          xcodegen generate --spec project.yml
+          xcodebuild \
+            -project Meltype.xcodeproj \
+            -scheme MeltypeApp \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Release \
+            -derivedDataPath build/DerivedData-sim \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package Simulator app bundle artifact
+        run: |
+          APP_PATH="$(find build/DerivedData-sim/Build/Products -maxdepth 2 -name 'MeltypeApp.app' -print -quit)"
+          test -d "$APP_PATH"
+          test -d "$APP_PATH/PlugIns/MeltypeKeyboard.appex"
+          test -d "$APP_PATH/Frameworks/MeltypeNative.framework"
+          mkdir -p build/artifact
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" build/artifact/MeltypeApp-iphonesimulator.zip
+
+      - name: Restore Mozc iOS build cache
+        id: mozc-cache-restore
+        if: ${{ !contains(github.event.head_commit.message, '[skip-mozc]') && (github.event_name != 'workflow_dispatch' || inputs.include_mozc == true) }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/bazel-cache-ios
+            ~/mozc-ios/src/third_party_cache
+          key: mozc-ios-arm64-${{ runner.arch }}-${{ hashFiles('mozc/MOZC_COMMIT') }}-${{ hashFiles('mozc/*.cc', 'mozc/BUILD.fragment', 'tools/build-mozc-ios.sh') }}
+          restore-keys: |
+            mozc-ios-arm64-${{ runner.arch }}-${{ hashFiles('mozc/MOZC_COMMIT') }}-
+
+      - name: Build Mozc iOS static library & dictionary
+        if: ${{ !contains(github.event.head_commit.message, '[skip-mozc]') && (github.event_name != 'workflow_dispatch' || inputs.include_mozc == true) }}
+        run: |
+          mkdir -p "$HOME/tools"
+          case "$(uname -m)" in
+            arm64)
+              curl -fsSL --retry 3 -o "$HOME/tools/bazelisk" https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-darwin-arm64
+              echo "cee851f726789227d5561004e9904a52be45c3efb56f8b38b6993d6adbaa0409  $HOME/tools/bazelisk" | shasum -a 256 -c -
+              ;;
+            x86_64)
+              curl -fsSL --retry 3 -o "$HOME/tools/bazelisk" https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-darwin-amd64
+              ;;
+            *)
+              echo "Unsupported architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          chmod +x "$HOME/tools/bazelisk"
+          BAZEL="$HOME/tools/bazelisk" bash tools/build-mozc-ios.sh "$HOME/mozc-ios" "$HOME/bazel-cache-ios" arm64
+
+      - name: Save Mozc iOS build cache
+        if: ${{ always() && !contains(github.event.head_commit.message, '[skip-mozc]') && (github.event_name != 'workflow_dispatch' || inputs.include_mozc == true) && steps.mozc-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/bazel-cache-ios
+            ~/mozc-ios/src/third_party_cache
+          key: ${{ steps.mozc-cache-restore.outputs.cache-primary-key }}
+
+      - name: Build unsigned device app (iphoneos arm64) and package .ipa
+        run: |
+          USE_MOZC=false
+          if [[ -f MozcResources/mozc.data && -f MozcResources/libMeltypeMozc.a ]]; then
+            USE_MOZC=true
+          fi
+          SPEC="project.yml"
+          if [[ "$USE_MOZC" == "true" ]]; then
+            SPEC="project.mozc.yml"
+          fi
+          xcodegen generate --spec "$SPEC"
+          xcodebuild \
+            -project Meltype.xcodeproj \
+            -scheme MeltypeApp \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath build/DerivedData-iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          APP_PATH="$(find build/DerivedData-iphoneos/Build/Products -maxdepth 2 -name 'MeltypeApp.app' -print -quit)"
+          test -d "$APP_PATH"
+          test -d "$APP_PATH/PlugIns/MeltypeKeyboard.appex"
+          test -d "$APP_PATH/Frameworks/MeltypeNative.framework"
+          # Verify NSExtension was preserved in MeltypeKeyboard.appex/Info.plist (prevents IXErrorDomain Code=17 on install)
+          EXT_ID="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$APP_PATH/PlugIns/MeltypeKeyboard.appex/Info.plist")"
+          test "$EXT_ID" = "com.apple.keyboard-service"
+          if [[ "$USE_MOZC" == "true" ]]; then
+            test -s "$APP_PATH/PlugIns/MeltypeKeyboard.appex/mozc.data"
+          fi
+
+          rm -rf build/ipa-stage
+          mkdir -p build/ipa-stage/Payload build/artifact
+          ditto "$APP_PATH" build/ipa-stage/Payload/MeltypeApp.app
+          IPA_NAME="Meltype-ios-unsigned.ipa"
+          if [[ "$USE_MOZC" == "true" ]]; then
+            IPA_NAME="Meltype-ios-mozc-unsigned.ipa"
+          fi
+          (cd build/ipa-stage && zip -qry "../artifact/$IPA_NAME" Payload)
+          ls -lh "build/artifact/$IPA_NAME"
+
+      - name: Upload iOS preview artifacts (Simulator .zip & Unsigned Device .ipa)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meltype-ios-preview
+          path: |
+            build/artifact/*.zip
+            build/artifact/*.ipa
+          retention-days: 14
