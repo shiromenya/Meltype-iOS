@@ -12,16 +12,27 @@ private final class MockTextProxy: TextDocumentProxyControlling {
     var marked: String?
     var markedSelectedRange: NSRange = NSRange(location: 0, length: 0)
     var selection: String?
+    var beforeReadCount: Int = 0
+    var afterReadCount: Int = 0
+    var selectionReadCount: Int = 0
 
     var documentContextBeforeInput: String? {
+        beforeReadCount += 1
         if let marked {
             return before + marked
         }
         return before
     }
 
-    var documentContextAfterInput: String? { after }
-    var selectedText: String? { selection }
+    var documentContextAfterInput: String? {
+        afterReadCount += 1
+        return after
+    }
+
+    var selectedText: String? {
+        selectionReadCount += 1
+        return selection
+    }
 
     func insertText(_ text: String) {
         before += text
@@ -205,6 +216,67 @@ struct MeltypeCoreKitTests {
         // ユーザーが外部タップでカーソルを動かした場合は false (CaretMoved を送るべき)
         proxy.adjustTextPosition(byCharacterOffset: -3)
         #expect(!adapter.consumeOwnTextChange(from: proxy))
+    }
+
+    @MainActor
+    @Test("CoreInputAdapter caches surrounding context during composition to avoid redundant XPC reads")
+    func coreInputAdapterCachesContextDuringComposition() throws {
+        let proxy = MockTextProxy()
+        proxy.before = "前文"
+        proxy.after = "後文"
+        let adapter = CoreInputAdapter()
+
+        // 1 打鍵目 (非変換中): proxy から前後文脈を読み出してキャッシュする
+        let firstFacts = adapter.fieldFacts(from: proxy)
+        #expect(firstFacts.before == "前文")
+        #expect(firstFacts.after == "後文")
+        #expect(proxy.beforeReadCount == 1)
+        #expect(proxy.afterReadCount == 1)
+
+        let composing1 = """
+        {
+          "version": 1,
+          "state": { "languageMode": "Japanese" },
+          "result": {
+            "consumed": true,
+            "commits": [],
+            "view": { "text": "か", "converting": false, "clauses": [], "selectedClause": 0, "caretBack": 0, "candidates": null }
+          }
+        }
+        """
+        try adapter.apply(json: composing1, to: proxy)
+        // 純粋な未確定更新では proxy を再読込せずローカルでスナップショットを組み立てる
+        #expect(proxy.beforeReadCount == 1)
+        #expect(proxy.afterReadCount == 1)
+
+        // 2 打鍵目 (変換中): キャッシュされた前後文脈を返し、proxy 読み出しは増えない
+        let secondFacts = adapter.fieldFacts(from: proxy)
+        #expect(secondFacts.before == "前文")
+        #expect(secondFacts.after == "後文")
+        #expect(secondFacts.composing)
+        #expect(proxy.beforeReadCount == 1)
+        #expect(proxy.afterReadCount == 1)
+
+        // 自分の setMarkedText による非同期 textDidChange はローカル生成スナップショットで吸収される
+        #expect(adapter.consumeOwnTextChange(from: proxy))
+
+        // 確定後はキャッシュが無効化され、次の fieldFacts で最新の前後文脈が再読込される
+        let commit = """
+        {
+          "version": 1,
+          "state": { "languageMode": "Japanese" },
+          "result": {
+            "consumed": true,
+            "commits": [{ "text": "蚊", "removeBefore": null, "moveCaretBack": 0 }],
+            "view": null
+          }
+        }
+        """
+        try adapter.apply(json: commit, to: proxy)
+        let afterCommitFacts = adapter.fieldFacts(from: proxy)
+        #expect(afterCommitFacts.before == "前文蚊")
+        #expect(afterCommitFacts.after == "後文")
+        #expect(!afterCommitFacts.composing)
     }
 
     @Test("CoreConfig writes only known keys atomically")
