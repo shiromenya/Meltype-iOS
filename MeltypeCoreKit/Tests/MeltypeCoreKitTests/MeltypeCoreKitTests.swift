@@ -224,4 +224,26 @@ struct MeltypeCoreKitTests {
         #expect(reloaded.liveConversion == false)
         #expect(reloaded.fullWidthSpace == true)
     }
+
+    @Test("CoreConfig clamps keyboard height scale and computes preferred height")
+    func keyboardHeightScaleAndPreferredHeight() {
+        #expect(CoreConfig.clampKeyboardHeightScale(.nan) == 1.0)
+        #expect(CoreConfig.clampKeyboardHeightScale(0.2) == CoreConfig.minKeyboardHeightScale)
+        #expect(CoreConfig.clampKeyboardHeightScale(3.0) == CoreConfig.maxKeyboardHeightScale)
+        #expect(CoreConfig.clampKeyboardHeightScale(1.15) == 1.15)
+
+        // iPhone 縦向き (base 278)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 390, isPadFullWidth: false, scale: 1.0) == 278)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 390, isPadFullWidth: false, scale: 0.85) == 236)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 390, isPadFullWidth: false, scale: 1.20) == 334)
+
+        // iPhone 横向き / ワイド表示 (base 216)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 844, isPadFullWidth: false, scale: 1.0) == 216)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 844, isPadFullWidth: false, scale: 1.25) == 270)
+
+        // iPad フル幅 縦向き (base 368) / 横向き (base 420)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 768, isPadFullWidth: true, scale: 1.0) == 368)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 1024, isPadFullWidth: true, scale: 1.0) == 420)
+        #expect(CoreConfig.preferredKeyboardHeight(width: 1024, isPadFullWidth: true, scale: 0.80) == 336)
+    }
 }
