@@ -185,6 +185,7 @@ final class KeyboardPresentationModel: ObservableObject {
             _ = session.handle(eventJSON: event)
         }
         showingEmoji = false
+        feedbackGenerator = nil
         adapter.clear()
         candidateBar.candidates = []
         candidateBar.selectedIndex = nil
@@ -192,6 +193,7 @@ final class KeyboardPresentationModel: ObservableObject {
 
     func handleMemoryWarning() {
         feedbackGenerator = nil
+        KeyCapUIView.clearSymbolCache()
     }
 
     func performAction(_ action: KeyAction) {
@@ -860,6 +862,23 @@ private final class KeyCapUIView: UIView {
         case bottomTrailing
     }
 
+    private static var symbolCache: [String: UIImage] = [:]
+
+    static func clearSymbolCache() {
+        symbolCache.removeAll(keepingCapacity: false)
+    }
+
+    private static func cachedSymbol(named name: String, pointSize: CGFloat) -> UIImage? {
+        let cacheKey = "\(name)_\(Int(pointSize))"
+        if let cached = symbolCache[cacheKey] {
+            return cached
+        }
+        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+        guard let image = UIImage(systemName: name, withConfiguration: config) else { return nil }
+        symbolCache[cacheKey] = image
+        return image
+    }
+
     private let mainLabelView = UILabel()
     private let secondaryLabelView = UILabel()
     private let iconView = UIImageView()
@@ -1185,8 +1204,7 @@ private final class KeyCapUIView: UIView {
             iconView.isHidden = false
             mainLabelView.isHidden = true
             let pointSize: CGFloat = isPadStyle ? 20 : 17
-            let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-            iconView.image = UIImage(systemName: symbol, withConfiguration: config)
+            iconView.image = Self.cachedSymbol(named: symbol, pointSize: pointSize)
             iconView.tintColor = fg
         } else {
             iconView.isHidden = true
