@@ -99,10 +99,6 @@ public enum ImeEventFactory {
         event(type: "ModeToggleRequested", field: field)
     }
 
-    public static func alphanumericModeSelected(field: ImeFieldFacts?) -> String {
-        event(type: "AlphanumericModeSelected", field: field)
-    }
-
     public static func japaneseModeSelected(field: ImeFieldFacts?) -> String {
         event(type: "JapaneseModeSelected", field: field)
     }
